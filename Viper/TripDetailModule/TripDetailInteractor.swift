@@ -13,6 +13,8 @@ class TripDetailInteractor {
         Measurement(value: 0, unit: .meters)
     @Published var waypoints: [Waypoint] = []
     @Published var directions: [MKRoute] = []
+    
+    private var observerWaypointsTask: Task<Void, Never>?
 
     private var cancellables = Set<AnyCancellable>()
 
@@ -20,23 +22,29 @@ class TripDetailInteractor {
         self.trip = trip
         self.mapInfoProvider = mapInfoProvider
         self.model = model
-
-        trip.$waypoints
-            .assign(to: \.waypoints, on: self)
-            .store(in: &cancellables)
-
-        trip.$waypoints
-            .flatMap { mapInfoProvider.totalDistance(for: $0) }
-            .map { Measurement(value: $0, unit: UnitLength.meters) }
-            .assign(to: \.totalDistance, on: self)
-            .store(in: &cancellables)
-
-        trip.$waypoints
-            .setFailureType(to: Error.self)
-            .flatMap { mapInfoProvider.directions(for: $0) }
-            .catch { _ in Empty<[MKRoute], Never>() }
-            .assign(to: \.directions, on: self)
-            .store(in: &cancellables)
+        
+        observeWaypoints()
+    }
+    
+    deinit {
+        observerWaypointsTask?.cancel()
+    }
+    
+    private func observeWaypoints() {
+        observerWaypointsTask?.cancel()
+        observerWaypointsTask = Task { @MainActor [weak self, trip, mapInfoProvider] in
+            for await waypoints in trip.$waypoints.values {
+                guard !Task.isCancelled else { return }
+                self?.waypoints = waypoints
+                let distanceValue = await mapInfoProvider.totalDistance(for: waypoints)
+                self?.totalDistance = Measurement(value: distanceValue, unit: UnitLength.meters)
+                do {
+                    self?.directions = try await mapInfoProvider.directions(for: waypoints)
+                } catch {
+                    self?.directions = []
+                }
+            }
+        }
     }
 
     func setTripName(_ name: String) {

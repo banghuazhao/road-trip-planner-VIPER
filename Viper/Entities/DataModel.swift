@@ -1,28 +1,25 @@
-
-
-import Combine
+import Foundation
 
 final class DataModel {
     private let persistence: Persistence = Persistence()
 
     @Published var trips: [Trip] = []
 
-    private var cancellables = Set<AnyCancellable>()
-
-    func load() {
-        persistence.load()
-            .assign(to: \.trips, on: self)
-            .store(in: &cancellables)
+    @MainActor
+    func load() async {
+        await trips = persistence.load()
     }
 
     func save() {
         persistence.save(trips: trips)
     }
 
-    func loadDefault(synchronous: Bool = false) {
-        persistence.loadDefault(synchronous: synchronous)
-            .assign(to: \.trips, on: self)
-            .store(in: &cancellables)
+    func loadDefault() async {
+        trips = await persistence.loadDefault()
+    }
+    
+    func loadDefaultSync() {
+        trips = persistence.loadDefaultSync()
     }
 
     func pushNewTrip() {
@@ -43,7 +40,7 @@ extension DataModel: ObservableObject {}
     extension DataModel {
         static var sample: DataModel {
             let model = DataModel()
-            model.loadDefault(synchronous: true)
+            model.loadDefaultSync()
             return model
         }
     }

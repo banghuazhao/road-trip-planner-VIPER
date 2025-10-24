@@ -1,4 +1,3 @@
-import Combine
 import SwiftUI
 
 struct TripListCell: View {
@@ -6,7 +5,6 @@ struct TripListCell: View {
     @ObservedObject var trip: Trip
 
     @State private var images: [UIImage] = []
-    @State private var cancellable: AnyCancellable?
 
     var body: some View {
         GeometryReader { geometry in
@@ -23,7 +21,9 @@ struct TripListCell: View {
             }
             .cornerRadius(12)
         }.onAppear {
-            self.cancellable = self.imageProvider.getEndImages(for: self.trip).assign(to: \.images, on: self)
+            Task {
+                images = await imageProvider.getEndImages(for: self.trip)
+            }
         }
     }
 }

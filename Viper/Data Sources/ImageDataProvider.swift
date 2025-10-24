@@ -3,7 +3,7 @@ import Combine
 import UIKit
 
 protocol ImageDataProvider {
-    func getEndImages(for trip: Trip) -> AnyPublisher<[UIImage], Never>
+    func getEndImages(for trip: Trip) async -> [UIImage]
 }
 
 private struct PixabayResponse: Codable {
@@ -29,47 +29,42 @@ class PixabayImageDataProvider: ImageDataProvider {
         return components.url!
     }
 
-    private func imageForQuery(query: String) -> AnyPublisher<UIImage, Never> {
-        URLSession.shared.dataTaskPublisher(for: searchURL(query: query))
-            .map { $0.data }
-            .decode(type: PixabayResponse.self, decoder: JSONDecoder())
-            .tryMap { response -> URL in
-                guard
-                    let urlString = response.hits.first?.largeImageURL,
-                    let url = URL(string: urlString)
-                else {
-                    throw CustomErrors.noData
-                }
-                return url
-            }
-            .catch { _ in Empty<URL, URLError>() }
-            .flatMap { URLSession.shared.dataTaskPublisher(for: $0) }
-            .map { $0.data }
-            .tryMap { imageData in
-                guard let image = UIImage(data: imageData) else { throw CustomErrors.noData }
-                return image
-            }.catch { _ in Empty<UIImage, Never>() }
-            .eraseToAnyPublisher()
+    private func imageForQuery(query: String) async throws -> UIImage {
+        let url = searchURL(query: query)
+        let (data, _) = try await URLSession.shared.data(from: url)
+        let response = try JSONDecoder().decode(PixabayResponse.self, from: data)
+        guard
+            let urlString = response.hits.first?.largeImageURL,
+            let largeImageURL = URL(string: urlString)
+        else {
+            throw CustomErrors.noData
+        }
+        let (imageData, _) = try await URLSession.shared.data(from: largeImageURL)
+        guard let image = UIImage(data: imageData) else { throw CustomErrors.noData }
+        return image
     }
 
-    func getEndImages(for trip: Trip) -> AnyPublisher<[UIImage], Never> {
+    @MainActor
+    func getEndImages(for trip: Trip) async -> [UIImage] {
         if trip.waypoints.count == 0 {
-            return Empty<[UIImage], Never>()
-                .eraseToAnyPublisher()
+            return []
         }
         if trip.waypoints.count == 1 {
-            return imageForQuery(query: trip.waypoints[0].name)
-                .map { [$0] }
-                .receive(on: DispatchQueue.main)
-                .eraseToAnyPublisher()
+            do {
+                let image = try await imageForQuery(query: trip.waypoints[0].name)
+                return [image]
+            } catch {
+                return []
+            }
         }
 
-        let start = imageForQuery(query: trip.waypoints[0].name)
-        let end = imageForQuery(query: trip.waypoints.last!.name)
+        do {
+            async let start = imageForQuery(query: trip.waypoints[0].name)
+            async let end = imageForQuery(query: trip.waypoints.last!.name)
 
-        return Publishers.Merge(start, end)
-            .collect()
-            .receive(on: DispatchQueue.main)
-            .eraseToAnyPublisher()
+            return await [try start, try end]
+        } catch {
+            return []
+        }
     }
 }

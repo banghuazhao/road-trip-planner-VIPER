@@ -1,5 +1,3 @@
-
-import Combine
 import Foundation
 
 fileprivate struct Envelope: Codable {
@@ -22,17 +20,11 @@ class Persistence {
         try? FileManager.default.removeItem(at: localFile)
     }
 
-    func load() -> AnyPublisher<[Trip], Never> {
+    func load() async -> [Trip] {
         if FileManager.default.fileExists(atPath: localFile.standardizedFileURL.path) {
-            return Future<[Trip], Never> { promise in
-                self.load(self.localFile) { trips in
-                    DispatchQueue.main.async {
-                        promise(.success(trips))
-                    }
-                }
-            }.eraseToAnyPublisher()
+            return await load(localFile)
         } else {
-            return loadDefault()
+            return await loadDefault()
         }
     }
 
@@ -55,23 +47,15 @@ class Persistence {
         }
     }
 
-    private func load(_ file: URL, completion: @escaping ([Trip]) -> Void) {
-        DispatchQueue.global(qos: .background).async {
-            let trips = self.loadSynchronously(file)
-            completion(trips)
-        }
+    private func load(_ file: URL) async -> [Trip] {
+        loadSynchronously(file)
     }
 
-    func loadDefault(synchronous: Bool = false) -> AnyPublisher<[Trip], Never> {
-        if synchronous {
-            return Just<[Trip]>(loadSynchronously(defaultFile)).eraseToAnyPublisher()
-        }
-        return Future<[Trip], Never> { promise in
-            self.load(self.defaultFile) { trips in
-                DispatchQueue.main.async {
-                    promise(.success(trips))
-                }
-            }
-        }.eraseToAnyPublisher()
+    func loadDefault() async -> [Trip] {
+        await load(defaultFile)
+    }
+
+    func loadDefaultSync() -> [Trip] {
+        loadSynchronously(defaultFile)
     }
 }

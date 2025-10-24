@@ -1,13 +1,11 @@
-
-import Combine
 import CoreLocation
 import Foundation
 import MapKit
 
 protocol MapDataProvider {
-    func getLocation(for address: String) -> AnyPublisher<CLPlacemark, Error>
-    func directions(for waypoints: [Waypoint]) -> AnyPublisher<[MKRoute], Error>
-    func totalDistance(for trip: [Waypoint]) -> AnyPublisher<Double, Never>
+    func getLocation(for address: String) async throws -> CLPlacemark
+    func directions(for waypoints: [Waypoint]) async throws -> [MKRoute]
+    func totalDistance(for trip: [Waypoint]) async -> Double
 }
 
 enum CustomErrors: String, Error {
@@ -18,79 +16,56 @@ enum CustomErrors: String, Error {
 class RealMapDataProvider: MapDataProvider {
     let geocoder = CLGeocoder()
 
-    func getLocation(for address: String) -> AnyPublisher<CLPlacemark, Error> {
-        let subject = PassthroughSubject<CLPlacemark, Error>()
-
-        geocoder.geocodeAddressString(address) { placemarks, error in
-            if let placemark = placemarks?.first {
-                subject.send(placemark)
-                subject.send(completion: .finished)
-            } else if let error = error {
-                subject.send(completion: .failure(error))
-            } else {
-                subject.send(completion: .failure(CustomErrors.unknown))
-            }
+    func getLocation(for address: String) async throws -> CLPlacemark {
+        let placemarks = try await geocoder.geocodeAddressString(address)
+        guard let placemark = placemarks.first else {
+            throw CustomErrors.unknown
         }
-
-        return subject
-            .eraseToAnyPublisher()
+        return placemark
     }
 
-    func directions(for waypoints: [Waypoint]) -> AnyPublisher<[MKRoute], Error> {
+    @MainActor
+    func directions(for waypoints: [Waypoint]) async throws -> [MKRoute] {
         guard waypoints.count > 1 else {
-            return Empty<[MKRoute], Error>().eraseToAnyPublisher()
+            return []
         }
 
-        var routePublishers: [AnyPublisher<[MKRoute], Error>] = []
+        return try await withThrowingTaskGroup(of: MKRoute?.self) { group in
+            for index in 0 ..< waypoints.count - 1 {
+                let start = waypoints[index]
+                let end = waypoints[index + 1]
 
-        (0 ..< waypoints.count - 1).forEach { index in
-            let start = waypoints[index]
-            let end = waypoints[index + 1]
+                let request = MKDirections.Request()
+                request.transportType = .automobile
+                request.source = start.mapItem
+                request.destination = end.mapItem
 
-            let request = MKDirections.Request()
-            request.transportType = .automobile
-            request.source = start.mapItem
-            request.destination = end.mapItem
+                let directions = MKDirections(request: request)
 
-            let directions = MKDirections(request: request)
-            routePublishers.append(directions.calculate())
+                group.addTask {
+                    try await directions.calculate().routes.first
+                }
+            }
+            var routes = [MKRoute]()
+
+            for try await route in group {
+                if let route = route {
+                    routes.append(route)
+                }
+            }
+
+            return routes
         }
-
-        let allPublisher = Publishers.Sequence<[AnyPublisher<[MKRoute], Error>], Error>(sequence: routePublishers)
-        return allPublisher.flatMap { $0 }
-            .collect()
-            .map { $0.compactMap { $0.first }} // get just the first route and make a list
-            .receive(on: DispatchQueue.main)
-            .eraseToAnyPublisher()
     }
 
-    func totalDistance(for trip: [Waypoint]) -> AnyPublisher<Double, Never> {
-        return directions(for: trip)
-            .replaceError(with: [])
-            .map { routes in
-                routes.map { route in
-                    route.distance
-                }.reduce(0, +)
-            }
-            .receive(on: DispatchQueue.main)
-            .eraseToAnyPublisher()
-    }
-}
-
-extension MKDirections {
-    func calculate() -> AnyPublisher<[MKRoute], Error> {
-        let subject = PassthroughSubject<[MKRoute], Error>()
-        calculate { response, error in
-            if let routes = response?.routes {
-                subject.send(routes)
-                subject.send(completion: .finished)
-            } else if let error = error {
-                subject.send(completion: .failure(error))
-            } else {
-                subject.send(completion: .finished)
-            }
+    func totalDistance(for trip: [Waypoint]) async -> Double {
+        do {
+            return try await directions(for: trip)
+                .map(\.distance)
+                .reduce(0, +)
+        } catch {
+            return 0.0
         }
-        return subject.eraseToAnyPublisher()
     }
 }
 
